@@ -1,293 +1,104 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { AlertCircle, BellRing, Loader2, MessageSquare, PackageCheck, ShieldCheck } from 'lucide-react';
 import { BrandPanel } from './components/BrandPanel';
-import { EmailStep } from './components/EmailStep';
-import { LoginStep } from './components/LoginStep';
-import { OtpStep } from './components/OtpStep';
 import { PortalShell } from './components/PortalShell';
-import { ProfileStep } from './components/ProfileStep';
-import { StepIndicator } from './components/StepIndicator';
-import {
-  ApiError,
-  completeRegistration,
-  loginWithPassword,
-  logoutSession,
-  requestOtp,
-  verifyOtp,
-} from './services/authApi';
-import type { AuthMode, AuthUser, RegisterStep } from './types/auth';
-import {
-  normalizeEmail,
-  sanitizeOtpCode,
-  validateFullName,
-  validatePasswordPair,
-} from './utils/authLogic';
+import { auth, googleProvider } from './lib/firebase';
+import { ensureUserProfile } from './services/firebasePortal';
+import type { AuthUser } from './types/auth';
+
+function mapAuthError(error: unknown): string {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? String((error as { code: unknown }).code)
+    : '';
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'پنجره ورود گوگل بسته شد. لطفاً دوباره تلاش کنید.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'مرورگر پنجره بازشو را مسدود کرد. اجازه باز شدن پنجره را بدهید.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'خطا در اتصال به گوگل. وضعیت اینترنت یا VPN را بررسی کنید.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'این دامنه هنوز در تنظیمات Firebase مجاز نشده است.';
+  }
+  return 'ورود با حساب گوگل انجام نشد. لطفاً دوباره تلاش کنید.';
+}
 
 export default function App() {
-  const [mode, setMode] = useState<AuthMode>('register');
-  const [registerStep, setRegisterStep] = useState<RegisterStep>('email');
-  const [email, setEmail] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [previewCode, setPreviewCode] = useState<string | null>(null);
-  const [secondsLeft, setSecondsLeft] = useState(0);
-  const [verificationToken, setVerificationToken] = useState<string | null>(null);
-  const [fullName, setFullName] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [resending, setResending] = useState(false);
-  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (registerStep !== 'otp' || secondsLeft <= 0) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [registerStep, secondsLeft]);
-
-  function switchMode(nextMode: AuthMode) {
-    if (nextMode === mode && registerStep === 'email') {
-      return;
-    }
-    setMode(nextMode);
-    setRegisterStep('email');
-    setError(null);
-    setNotice(null);
-    setOtpCode('');
-    setPreviewCode(null);
-    setVerificationToken(null);
-    setSecondsLeft(0);
-    if (nextMode === 'register') {
-      setLoginPassword('');
-    }
-  }
-
-  async function handleRequestOtp(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-    setNotice(null);
-
-    const normalized = normalizeEmail(email);
-    if (!normalized) {
-      setError('آدرس ایمیل معتبر وارد کنید.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const result = await requestOtp(normalized);
-      setEmail(result.email);
-      if (result.alreadyRegistered) {
-        setMode('login');
-        setLoginPassword('');
-        setNotice('این ایمیل قبلاً ثبت نام شده است. با رمز عبور وارد شوید.');
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!firebaseUser) {
+        setUser(null);
+        setAuthReady(true);
         return;
       }
-      setOtpCode('');
-      setPreviewCode(result.previewCode ?? null);
-      setSecondsLeft(result.resendAfterSeconds ?? 60);
-      setRegisterStep('otp');
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('خطا در برقراری ارتباط با سرور.');
+      try {
+        const profile = await ensureUserProfile(firebaseUser);
+        setUser(profile);
+        setError(null);
+      } catch {
+        setError('دریافت اطلاعات حساب کاربری با مشکل روبه‌رو شد.');
+        setUser(null);
+      } finally {
+        setAuthReady(true);
       }
-    } finally {
-      setLoading(false);
-    }
-  }
+    });
+    return () => unsubscribe();
+  }, []);
 
-  async function handleResendOtp() {
+  async function handleGoogleSignIn() {
     setError(null);
-    setResending(true);
+    setSigningIn(true);
     try {
-      const result = await requestOtp(email);
-      if (result.alreadyRegistered) {
-        setMode('login');
-        setRegisterStep('email');
-        setNotice('این ایمیل قبلاً ثبت نام شده است. با رمز عبور وارد شوید.');
-        return;
-      }
-      setOtpCode('');
-      setPreviewCode(result.previewCode ?? null);
-      setSecondsLeft(result.resendAfterSeconds ?? 60);
+      const result = await signInWithPopup(auth, googleProvider);
+      const profile = await ensureUserProfile(result.user);
+      setUser(profile);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-        if (err.retryAfterSeconds) {
-          setSecondsLeft(err.retryAfterSeconds);
-        }
-      } else {
-        setError('ارسال مجدد کد انجام نشد.');
-      }
+      setError(mapAuthError(err));
     } finally {
-      setResending(false);
-    }
-  }
-
-  async function handleVerifyOtp(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-
-    const sanitized = sanitizeOtpCode(otpCode);
-    if (sanitized.length !== 6) {
-      setError('کد تایید ۶ رقمی را کامل وارد کنید.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const result = await verifyOtp(email, sanitized);
-      setVerificationToken(result.verificationToken);
-      setPreviewCode(null);
-      setRegisterStep('profile');
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('کد وارد شده اشتباه است. لطفاً دوباره بررسی و تلاش کنید.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleCompleteRegistration(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-
-    const nameError = validateFullName(fullName);
-    if (nameError) {
-      setError(nameError);
-      return;
-    }
-
-    const passwordError = validatePasswordPair(password, confirmPassword);
-    if (passwordError) {
-      setError(passwordError);
-      return;
-    }
-
-    if (!verificationToken) {
-      setError('اعتبارسنجی ایمیل منقضی شده است.');
-      setRegisterStep('email');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const session = await completeRegistration(verificationToken, fullName.trim(), password);
-      setSessionToken(session.token);
-      setUser(session.user);
-      setVerificationToken(null);
-      setPassword('');
-      setConfirmPassword('');
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-        if (err.status === 401) {
-          setRegisterStep('email');
-        }
-      } else {
-        setError('ثبت نام انجام نشد. دوباره تلاش کنید.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleLogin(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-    setNotice(null);
-
-    const normalized = normalizeEmail(email);
-    if (!normalized) {
-      setError('آدرس ایمیل معتبر وارد کنید.');
-      return;
-    }
-    if (!loginPassword) {
-      setError('رمز عبور را وارد کنید.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const session = await loginWithPassword(normalized, loginPassword);
-      setSessionToken(session.token);
-      setUser(session.user);
-      setLoginPassword('');
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('ورود انجام نشد. دوباره تلاش کنید.');
-      }
-    } finally {
-      setLoading(false);
+      setSigningIn(false);
     }
   }
 
   async function handleLogout() {
     setLoggingOut(true);
     try {
-      if (sessionToken) {
-        await logoutSession(sessionToken);
-      }
-    } finally {
-      setSessionToken(null);
+      await signOut(auth);
       setUser(null);
-      setMode('login');
-      setRegisterStep('email');
-      setOtpCode('');
-      setPreviewCode(null);
-      setFullName('');
-      setPassword('');
-      setConfirmPassword('');
-      setLoginPassword('');
       setError(null);
-      setNotice(null);
+    } finally {
       setLoggingOut(false);
     }
   }
 
-  if (user && sessionToken) {
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f5f6f8] text-[#0f172a]">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 className="h-6 w-6 animate-spin text-[#1d4ed8]" aria-hidden="true" />
+          <span className="text-sm text-slate-600">در حال آماده‌سازی سامانه...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (user) {
     return (
       <PortalShell
-        token={sessionToken}
         user={user}
         loggingOut={loggingOut}
         onLogout={handleLogout}
       />
     );
   }
-
-  const cardHeading = mode === 'login'
-    ? 'ورود به حساب'
-    : registerStep === 'email'
-      ? 'ثبت نام در تیم ای تی اکس'
-      : registerStep === 'otp'
-        ? 'تایید ایمیل'
-        : 'تکمیل اطلاعات کاربری';
-
-  const cardSubheading = mode === 'login'
-    ? 'ایمیل و رمز عبور خود را وارد کنید.'
-    : registerStep === 'email'
-      ? 'برای دریافت کد تایید ایمیل خود را وارد کنید.'
-      : registerStep === 'otp'
-        ? 'کد ۶ رقمی ارسال‌شده به ایمیل را وارد کنید.'
-        : 'نام و رمز عبور اختصاصی خود را مشخص کنید.';
-
-  const showModeSwitch = mode === 'login' || registerStep === 'email';
 
   return (
     <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-[#f5f6f8] text-[#0f172a]">
@@ -304,147 +115,76 @@ export default function App() {
         </header>
 
         <section className="mx-auto my-auto w-full max-w-[440px] py-10">
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-7 sm:p-9 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_16px_40px_rgba(15,23,42,0.04)]">
-            <div className="mb-6 space-y-1.5">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-7 sm:p-9 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_16px_40px_rgba(15,23,42,0.04)] space-y-6">
+            <div className="space-y-2">
               <h1 className="text-2xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
-                {cardHeading}
+                ورود به تیم ای تی اکس
               </h1>
-              <p className="text-sm text-slate-500">
-                {cardSubheading}
+              <p className="text-sm text-slate-500 leading-6">
+                با حساب گوگل وارد شوید تا سفارش‌های بات، سایت، اپلیکیشن و طراحی و تدوین خود را ثبت و پیگیری کنید.
               </p>
             </div>
 
-            {showModeSwitch && (
+            <div className="space-y-3 rounded-xl border border-slate-100 bg-slate-50/70 p-4 text-xs text-slate-700 leading-5">
+              <div className="flex items-start gap-2.5">
+                <PackageCheck className="mt-0.5 h-4 w-4 text-[#1d4ed8] shrink-0" aria-hidden="true" />
+                <span>ثبت سفارش با نوع پروژه، قیمت و مدت زمان</span>
+              </div>
+              <div className="flex items-start gap-2.5">
+                <MessageSquare className="mt-0.5 h-4 w-4 text-[#1d4ed8] shrink-0" aria-hidden="true" />
+                <span>گفتگوی مستقیم با تیم همراه با وضعیت سین شد</span>
+              </div>
+              <div className="flex items-start gap-2.5">
+                <BellRing className="mt-0.5 h-4 w-4 text-[#1d4ed8] shrink-0" aria-hidden="true" />
+                <span>اعلان لحظه‌ای تغییر وضعیت سفارش و پیام جدید</span>
+              </div>
+            </div>
+
+            {error && (
               <div
-                role="tablist"
-                aria-label="حالت ورود یا ثبت نام"
-                className="mb-6 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800"
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'register'}
-                  onClick={() => switchMode('register')}
-                  className={`h-10 rounded-lg text-sm font-medium transition-all duration-150 whitespace-nowrap ${
-                    mode === 'register'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  ثبت نام
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'login'}
-                  onClick={() => switchMode('login')}
-                  className={`h-10 rounded-lg text-sm font-medium transition-all duration-150 whitespace-nowrap ${
-                    mode === 'login'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  ورود
-                </button>
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+                <span>{error}</span>
               </div>
             )}
 
-            {mode === 'register' && (
-              <StepIndicator currentStep={registerStep} />
-            )}
-
-            {mode === 'register' && registerStep === 'email' && (
-              <EmailStep
-                email={email}
-                onEmailChange={(value) => {
-                  setEmail(value);
-                  if (error) {
-                    setError(null);
-                  }
-                }}
-                onSubmit={handleRequestOtp}
-                error={error}
-                loading={loading}
-              />
-            )}
-
-            {mode === 'register' && registerStep === 'otp' && (
-              <OtpStep
-                email={email}
-                code={otpCode}
-                previewCode={previewCode}
-                secondsLeft={secondsLeft}
-                error={error}
-                loading={loading}
-                resending={resending}
-                onCodeChange={(value) => {
-                  setOtpCode(value);
-                  if (error) {
-                    setError(null);
-                  }
-                }}
-                onSubmit={handleVerifyOtp}
-                onResend={handleResendOtp}
-                onChangeEmail={() => {
-                  setRegisterStep('email');
-                  setOtpCode('');
-                  setPreviewCode(null);
-                  setError(null);
-                }}
-              />
-            )}
-
-            {mode === 'register' && registerStep === 'profile' && (
-              <ProfileStep
-                fullName={fullName}
-                password={password}
-                confirmPassword={confirmPassword}
-                error={error}
-                loading={loading}
-                onFullNameChange={(value) => {
-                  setFullName(value);
-                  if (error) {
-                    setError(null);
-                  }
-                }}
-                onPasswordChange={(value) => {
-                  setPassword(value);
-                  if (error) {
-                    setError(null);
-                  }
-                }}
-                onConfirmPasswordChange={(value) => {
-                  setConfirmPassword(value);
-                  if (error) {
-                    setError(null);
-                  }
-                }}
-                onSubmit={handleCompleteRegistration}
-              />
-            )}
-
-            {mode === 'login' && (
-              <LoginStep
-                email={email}
-                password={loginPassword}
-                notice={notice}
-                error={error}
-                loading={loading}
-                onEmailChange={(value) => {
-                  setEmail(value);
-                  if (error) {
-                    setError(null);
-                  }
-                }}
-                onPasswordChange={(value) => {
-                  setLoginPassword(value);
-                  if (error) {
-                    setError(null);
-                  }
-                }}
-                onSubmit={handleLogin}
-              />
-            )}
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={signingIn}
+              className="flex h-12 w-full items-center justify-center gap-3 rounded-xl bg-[#0f172a] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#1e293b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1d4ed8] disabled:opacity-60 whitespace-nowrap"
+            >
+              {signingIn ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <span>در حال اتصال به گوگل...</span>
+                </>
+              ) : (
+                <>
+                  <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M12 10.2v3.9h5.4c-.2 1.2-1.5 3.6-5.4 3.6-3.2 0-5.9-2.7-5.9-6s2.7-6 5.9-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.1 14.6 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-1.6H12z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M2.2 7.3l3.2 2.4C6.3 7.6 8.9 6 12 6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.1 14.6 2.2 12 2.2 8 2.2 4.5 4.3 2.2 7.3z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 21.8c2.6 0 4.8-.9 6.4-2.4l-3-2.5c-.8.6-1.9 1-3.4 1-3.8 0-5.1-2.5-5.3-3.5l-3.2 2.5c2 3.1 5.1 4.9 8.5 4.9z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M21.4 12.2c0-.6-.1-1.1-.2-1.6H12v3.5h5.4c-.3 1.2-1.1 2.2-2.1 2.8l3 2.5c1.8-1.7 3.1-4.1 3.1-7.2z"
+                    />
+                  </svg>
+                  <span>ورود با حساب گوگل</span>
+                </>
+              )}
+            </button>
           </div>
         </section>
 

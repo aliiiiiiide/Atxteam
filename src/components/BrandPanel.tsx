@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
+import heroImageSrc from '../assets/images/atx_portal_architecture_1798289646748.jpg';
 
-const HERO_IMAGE_SRC = '/src/assets/images/atx_portal_architecture_1798289646748.jpg';
+const HERO_IMAGE_SRC = heroImageSrc;
 
 export function BrandPanel() {
   const [imageFailed, setImageFailed] = useState(false);
@@ -41,7 +42,7 @@ export function BrandPanel() {
           سفارش بات، سایت، اپلیکیشن و طراحی گرافیک، تدوین و انیمیشن با ارتباط مستقیم و پیگیری لحظه‌ای.
         </p>
         <div className="pt-2 flex items-center gap-3 text-xs text-slate-300/85">
-          <span>تایید ایمیلی</span>
+          <span>ورود امن با گوگل</span>
           <span aria-hidden="true">·</span>
           <span>پیگیری سفارش</span>
           <span aria-hidden="true">·</span>

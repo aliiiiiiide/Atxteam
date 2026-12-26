@@ -1,0 +1,365 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'lysmyy05@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalId(val) {
+      return val is string && (val.size() == 0 || isValidId(val));
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'photoURL', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'photoURL', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidString(data.email, 5, 160)
+        && isValidString(data.fullName, 2, 80)
+        && isValidString(data.photoURL, 0, 500)
+        && (data.role == 'admin' || data.role == 'member')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'code', 'userId', 'userName', 'userEmail', 'serviceType',
+          'projectType', 'details', 'proposedPrice', 'proposedDuration',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'userId', 'userName', 'userEmail', 'serviceType',
+          'projectType', 'details', 'proposedPrice', 'proposedDuration',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.code, 4, 32)
+        && data.code.matches('^[A-Z0-9_\\-]+$')
+        && isValidId(data.userId)
+        && isValidString(data.userName, 2, 80)
+        && isValidString(data.userEmail, 5, 160)
+        && data.serviceType in ['bot', 'website', 'app', 'media']
+        && isValidString(data.projectType, 2, 120)
+        && isValidString(data.details, 10, 2000)
+        && (data.proposedPrice is int || data.proposedPrice is float)
+        && data.proposedPrice > 0
+        && data.proposedPrice <= 999999999999
+        && isValidString(data.proposedDuration, 2, 80)
+        && data.status in ['pending', 'in_progress', 'completed', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll([
+          'orderId', 'orderCode', 'orderTitle', 'customerId', 'customerName',
+          'customerEmail', 'lastMessage', 'lastMessageAt', 'lastSenderRole',
+          'unreadForAdmin', 'unreadForCustomer', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'orderCode', 'orderTitle', 'customerId', 'customerName',
+          'customerEmail', 'lastMessage', 'lastMessageAt', 'lastSenderRole',
+          'unreadForAdmin', 'unreadForCustomer', 'createdAt', 'updatedAt'
+        ])
+        && isValidOptionalId(data.orderId)
+        && isValidString(data.orderCode, 0, 32)
+        && isValidString(data.orderTitle, 2, 140)
+        && isValidId(data.customerId)
+        && isValidString(data.customerName, 2, 80)
+        && isValidString(data.customerEmail, 5, 160)
+        && isValidString(data.lastMessage, 0, 500)
+        && data.lastMessageAt is timestamp
+        && data.lastSenderRole in ['admin', 'member']
+        && data.unreadForAdmin is int
+        && data.unreadForAdmin >= 0
+        && data.unreadForAdmin <= 100000
+        && data.unreadForCustomer is int
+        && data.unreadForCustomer >= 0
+        && data.unreadForCustomer <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+          'conversationId', 'customerId', 'senderId', 'senderName',
+          'senderRole', 'body', 'createdAt', 'seenAt'
+        ])
+        && data.keys().hasOnly([
+          'conversationId', 'customerId', 'senderId', 'senderName',
+          'senderRole', 'body', 'createdAt', 'seenAt'
+        ])
+        && isValidId(data.conversationId)
+        && isValidId(data.customerId)
+        && isValidId(data.senderId)
+        && isValidString(data.senderName, 2, 80)
+        && data.senderRole in ['admin', 'member']
+        && isValidString(data.body, 1, 2000)
+        && data.createdAt is timestamp
+        && (data.seenAt == null || data.seenAt is timestamp);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'recipientId', 'recipientRole', 'senderId', 'type', 'title',
+          'body', 'orderId', 'conversationId', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recipientId', 'recipientRole', 'senderId', 'type', 'title',
+          'body', 'orderId', 'conversationId', 'read', 'createdAt'
+        ])
+        && isValidId(data.recipientId)
+        && data.recipientRole in ['admin', 'member', 'all_admins']
+        && isValidId(data.senderId)
+        && data.type in ['order', 'message', 'status']
+        && isValidString(data.title, 2, 120)
+        && isValidString(data.body, 1, 300)
+        && isValidOptionalId(data.orderId)
+        && isValidOptionalId(data.conversationId)
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function getConversation(conversationId) {
+      return get(/databases/$(database)/documents/conversations/$(conversationId));
+    }
+
+    function getConversationAfter(conversationId) {
+      return getAfter(/databases/$(database)/documents/conversations/$(conversationId));
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && userId == request.auth.uid
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ((isAdmin() && incoming().role == 'admin') || (!isAdmin() && incoming().role == 'member'));
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && (
+          (request.auth.uid == userId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'photoURL', 'updatedAt'])
+            && incoming().uid == existing().uid
+            && incoming().email == existing().email
+            && incoming().role == existing().role
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time)
+          || isAdmin()
+        );
+
+      allow delete: if false;
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().userId == existing().userId
+        && incoming().code == existing().code
+        && incoming().userEmail == existing().userEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isVerifiedUser() && (existing().customerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().customerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(conversationId)
+        && isValidConversation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastMessageAt == request.time
+        && (
+          (incoming().customerId == request.auth.uid && incoming().customerEmail == request.auth.token.email)
+          || isAdmin()
+        )
+        && (
+          incoming().orderId == ''
+          || (
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.userId == incoming().customerId
+          )
+        )
+        && (
+          (isAdmin() && incoming().lastSenderRole == 'admin')
+          || (!isAdmin() && incoming().lastSenderRole == 'member')
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(conversationId)
+        && isValidConversation(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().orderId == existing().orderId
+        && incoming().orderCode == existing().orderCode
+        && incoming().customerEmail == existing().customerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().customerId == request.auth.uid || isAdmin())
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessage', 'lastMessageAt', 'lastSenderRole',
+              'unreadForAdmin', 'unreadForCustomer', 'updatedAt'
+            ])
+            && incoming().lastMessageAt == request.time
+            && (
+              (isAdmin() && incoming().lastSenderRole == 'admin' && incoming().unreadForCustomer >= existing().unreadForCustomer)
+              || (!isAdmin() && incoming().lastSenderRole == 'member' && incoming().unreadForAdmin >= existing().unreadForAdmin)
+            )
+          )
+          || (
+            !isAdmin()
+            && existing().customerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['unreadForCustomer', 'updatedAt'])
+            && incoming().unreadForCustomer == 0
+          )
+          || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['unreadForAdmin', 'updatedAt'])
+            && incoming().unreadForAdmin == 0
+          )
+        );
+
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isVerifiedUser()
+          && (isAdmin() || getConversation(conversationId).data.customerId == request.auth.uid);
+
+        allow list: if isVerifiedUser()
+          && (isAdmin() || getConversation(conversationId).data.customerId == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().conversationId == conversationId
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().seenAt == null
+          && (
+            (isAdmin() && incoming().senderRole == 'admin')
+            || (!isAdmin() && incoming().senderRole == 'member')
+          )
+          && existsAfter(/databases/$(database)/documents/conversations/$(conversationId))
+          && incoming().customerId == getConversationAfter(conversationId).data.customerId
+          && getConversationAfter(conversationId).data.updatedAt == request.time
+          && (isAdmin() || getConversationAfter(conversationId).data.customerId == request.auth.uid);
+
+        allow update: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['seenAt'])
+          && existing().seenAt == null
+          && incoming().seenAt == request.time
+          && existing().senderId != request.auth.uid
+          && (isAdmin() || getConversation(conversationId).data.customerId == request.auth.uid);
+
+        allow delete: if false;
+      }
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId)
+        && isVerifiedUser()
+        && (existing().recipientId == request.auth.uid || (isAdmin() && existing().recipientRole == 'all_admins'));
+
+      allow list: if isVerifiedUser()
+        && (existing().recipientId == request.auth.uid || (isAdmin() && existing().recipientRole == 'all_admins'));
+
+      allow create: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().senderId == request.auth.uid
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && (
+          (
+            !isAdmin()
+            && incoming().recipientRole == 'all_admins'
+            && incoming().recipientId == 'all_admins'
+            && incoming().type in ['order', 'message']
+          )
+          || (
+            isAdmin()
+            && incoming().recipientRole == 'member'
+            && incoming().type in ['message', 'status']
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && incoming().read == true
+        && (existing().recipientId == request.auth.uid || (isAdmin() && existing().recipientRole == 'all_admins'));
+
+      allow delete: if false;
+    }
+  }
+}

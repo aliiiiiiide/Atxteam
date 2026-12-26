@@ -1,21 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AccountView } from './AccountView';
 import { MessagesView } from './MessagesView';
 import { OrdersView } from './OrdersView';
 import { PortalHeader } from './PortalHeader';
 import { ServicesView } from './ServicesView';
 import {
-  createOrder,
-  fetchConversations,
-  fetchMessages,
-  fetchNotifications,
-  fetchOrders,
-  markAllNotificationsRead,
-  markConversationSeen,
-  markNotificationRead,
-  sendMessage,
-  updateOrderStatus,
-} from '../services/portalApi';
+  createOrderInFirestore,
+  markAllNotificationsReadInFirestore,
+  markConversationSeenInFirestore,
+  markNotificationReadInFirestore,
+  sendMessageInFirestore,
+  subscribeConversations,
+  subscribeMessages,
+  subscribeNotifications,
+  subscribeOrders,
+  updateOrderStatusInFirestore,
+} from '../services/firebasePortal';
 import type { AuthUser } from '../types/auth';
 import type {
   ChatMessage,
@@ -28,14 +28,12 @@ import type {
 } from '../types/portal';
 
 interface PortalShellProps {
-  token: string;
   user: AuthUser;
   loggingOut: boolean;
   onLogout: () => void;
 }
 
 export function PortalShell({
-  token,
   user,
   loggingOut,
   onLogout,
@@ -56,56 +54,89 @@ export function PortalShell({
     }, 3200);
   }, []);
 
-  const refreshSummary = useCallback(async () => {
-    try {
-      const [ordersData, convsData, notifData] = await Promise.all([
-        fetchOrders(token),
-        fetchConversations(token),
-        fetchNotifications(token),
-      ]);
-      setOrders(ordersData);
-      setConversations(convsData);
-      setNotifications(notifData.notifications);
-      setUnreadNotifications(notifData.unreadCount);
-    } catch {
+  const handleListenerError = useCallback((err: Error) => {
+    const quota = err.message.toLowerCase().includes('quota exceeded');
+    showToast(
+      quota
+        ? 'سهمیه روزانه دیتابیس پر شده است.'
+        : 'خطا در همگام‌سازی اطلاعات. لطفاً دوباره تلاش کنید.',
+    );
+  }, [showToast]);
+
+  useEffect(() => {
+    const unsubOrders = subscribeOrders(user, setOrders, handleListenerError);
+    const unsubConversations = subscribeConversations(user, setConversations, handleListenerError);
+    const unsubNotifications = subscribeNotifications(
+      user,
+      (payload) => {
+        setNotifications(payload.notifications);
+        setUnreadNotifications(payload.unreadCount);
+      },
+      handleListenerError,
+    );
+    return () => {
+      unsubOrders();
+      unsubConversations();
+      unsubNotifications();
+    };
+  }, [user.id, user.role, user.email, user.fullName, user.createdAt, handleListenerError]);
+
+  const activeConversation = useMemo(
+    () => conversations.find((item) => item.conversationId === selectedConversationId),
+    [conversations, selectedConversationId],
+  );
+
+  const conversationExists = Boolean(activeConversation);
+
+  useEffect(() => {
+    if (activeTab !== 'messages' || !selectedConversationId || !conversationExists) {
+      setMessages([]);
       return;
     }
-  }, [token]);
+    const unsubMessages = subscribeMessages(
+      selectedConversationId,
+      setMessages,
+      handleListenerError,
+    );
+    return () => {
+      unsubMessages();
+    };
+  }, [activeTab, selectedConversationId, conversationExists, handleListenerError]);
 
-  const loadThread = useCallback(async (conversationId: string, markSeen: boolean) => {
-    try {
-      if (markSeen) {
-        await markConversationSeen(token, conversationId);
-      }
-      const thread = await fetchMessages(token, conversationId);
-      setMessages(thread);
-      if (markSeen) {
-        await refreshSummary();
-      }
-    } catch {
+  const unseenIncomingKey = useMemo(
+    () =>
+      messages
+        .filter((msg) => msg.senderId !== user.id && msg.seenAt === null)
+        .map((msg) => msg.id)
+        .join(','),
+    [messages, user.id],
+  );
+
+  const activeUnreadCount = activeConversation?.unreadCount ?? 0;
+
+  useEffect(() => {
+    if (activeTab !== 'messages' || !selectedConversationId || !conversationExists) {
       return;
     }
-  }, [token, refreshSummary]);
-
-  useEffect(() => {
-    refreshSummary();
-  }, [refreshSummary]);
-
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      refreshSummary();
-      if (activeTab === 'messages' && selectedConversationId) {
-        loadThread(selectedConversationId, true);
-      }
-    }, 4000);
-    return () => window.clearInterval(interval);
-  }, [activeTab, selectedConversationId, refreshSummary, loadThread]);
-
-  useEffect(() => {
-    if (activeTab === 'messages' && selectedConversationId) {
-      loadThread(selectedConversationId, true);
+    if (!unseenIncomingKey && activeUnreadCount === 0) {
+      return;
     }
-  }, [activeTab, selectedConversationId, loadThread]);
+    void markConversationSeenInFirestore(
+      user,
+      selectedConversationId,
+      messages,
+      activeUnreadCount > 0,
+    ).catch(handleListenerError);
+  }, [
+    activeTab,
+    selectedConversationId,
+    conversationExists,
+    unseenIncomingKey,
+    activeUnreadCount,
+    user,
+    messages,
+    handleListenerError,
+  ]);
 
   const unreadMessages = conversations.reduce((sum, item) => sum + item.unreadCount, 0);
 
@@ -116,41 +147,39 @@ export function PortalShell({
     proposedPrice: number;
     proposedDuration: string;
   }) {
-    const result = await createOrder(token, payload);
-    await refreshSummary();
+    const result = await createOrderInFirestore(user, payload);
     setSelectedConversationId(result.conversationId);
     setActiveTab('messages');
-    await loadThread(result.conversationId, false);
-    showToast(`سفارش ${result.order.code} با موفقیت ثبت و برای تیم ارسال شد.`);
+    showToast(`سفارش ${result.orderCode} با موفقیت ثبت و برای تیم ارسال شد.`);
   }
 
   async function handleStatusChange(orderId: string, status: OrderStatus) {
-    await updateOrderStatus(token, orderId, status);
-    await refreshSummary();
+    const target = orders.find((item) => item.id === orderId);
+    if (!target) {
+      return;
+    }
+    await updateOrderStatusInFirestore(user, target, status);
     showToast('وضعیت سفارش به‌روزرسانی شد.');
   }
 
   async function handleSendMessage(conversationId: string, body: string) {
-    await sendMessage(token, conversationId, body);
-    await loadThread(conversationId, false);
-    await refreshSummary();
+    const existing = conversations.find((item) => item.conversationId === conversationId);
+    await sendMessageInFirestore(user, conversationId, body, existing);
   }
 
   function handleOpenOrderChat(order: OrderItem) {
-    const conversationId = `order:${order.id}`;
-    setSelectedConversationId(conversationId);
+    setSelectedConversationId(`order_${order.id}`);
     setActiveTab('messages');
   }
 
   function handleStartDirectChat() {
-    const conversationId = `direct:${user.id}`;
-    setSelectedConversationId(conversationId);
+    setSelectedConversationId(`direct_${user.id}`);
     setActiveTab('messages');
   }
 
   async function handleNotificationClick(item: NotificationItem) {
     if (!item.read) {
-      await markNotificationRead(token, item.id);
+      await markNotificationReadInFirestore(item.id);
     }
     if (item.conversationId) {
       setSelectedConversationId(item.conversationId);
@@ -158,12 +187,10 @@ export function PortalShell({
     } else if (item.orderId) {
       setActiveTab('orders');
     }
-    await refreshSummary();
   }
 
   async function handleMarkAllRead() {
-    await markAllNotificationsRead(token);
-    await refreshSummary();
+    await markAllNotificationsReadInFirestore(notifications);
   }
 
   return (
