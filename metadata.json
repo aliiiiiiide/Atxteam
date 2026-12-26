@@ -1,0 +1,6 @@
+{
+  "name": "تیم ای تی اکس",
+  "description": "سامانه ورود با ایمیل و ثبت سفارش خدمات تیم ای تی اکس شامل بات، سایت، اپلیکیشن، طراحی بنر، تدوین و انیمیشن",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

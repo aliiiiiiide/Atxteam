@@ -1,0 +1,34 @@
+import dotenv from 'dotenv';
+import express from 'express';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import { createApiApp } from './server/apiApp.ts';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
+async function startServer(): Promise<void> {
+  const app = createApiApp();
+
+  if (!IS_PRODUCTION) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`ATX portal server running on port ${PORT}`);
+  });
+}
+
+startServer();
